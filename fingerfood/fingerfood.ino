@@ -16,32 +16,46 @@
 #define ProgLED     3             // Programming Mode Indicator LED
 #define ProgButton  4             // Button to enter prog mode during power on
 #define active_low  1             // 0- FPC1021A, 1- R503 
-#define MaxPWLength 30
+#define PW_SIZE     32
 #define MAX_MESSAGE 40            // max length of command line
 #define MAX_PASSWORDS 10          // max number of of passwords the system can hold
 
 Adafruit_Fingerprint finger   = Adafruit_Fingerprint(&Serial1,0x00000000);
 
+#include <Hash.h>
+#include <SHA256.h>
+
 //------------------------------------- ReadPWFromEEPROM ----------------------------------
 // Need to check for max index
+
 String ReadPWFromEEPROM(uint8_t index){
   uint8_t i;
-  char data[MaxPWLength + 2];
+  char data[PW_SIZE + 2];
 
-  for (i=0; i<MaxPWLength; i++){
-    data[i] = EEPROM.read((MaxPWLength*index) + i);
+  for (i=0; i<PW_SIZE; i++){
+    data[i] = EEPROM.read((PW_SIZE*index) + i);
   }
   data[i] = '\0';
   return String(data);
 }
+//------------------------------------- ReadPWFromEEPROM ----------------------------------
+// Need to check for max index
 
+void ReadPWFromEEPROM2(uint8_t index, char *buffer){
+  uint8_t i;
+
+  for (i=0; i<PW_SIZE; i++){
+    buffer[i] = EEPROM.read((PW_SIZE*index) + i);
+  }
+  buffer[i] = '\0';
+}
 //------------------------------------- WritePWToEEPROM ----------------------------------
 // Need to check for max index
 void WritePWToEEPROM(uint8_t index, String PW){
   uint8_t i;
   
-  for (i=0; i<MaxPWLength; i++){
-    EEPROM.write((MaxPWLength*index) + i, PW[i]);
+  for (i=0; i<PW_SIZE; i++){
+    EEPROM.write((PW_SIZE*index) + i, PW[i]);
   }
 }
 //------------------------------------ ReadCommand ---------------------------------------
@@ -80,7 +94,8 @@ void PrintHelp(){
   Serial.println("wpw password index      Enter password at index");
   Serial.println("    index:      1-9");
   Serial.println("    use §w0xb0; for CR at the end ow password");
-  Serial.println("wsp password  Set sensor password (0x00000000");
+  Serial.println("spw password  Set sensor password (0x00000000");
+  Serial.println("apw password  Set admin password");
 }
 
 //-------------------------------------- enterProgmode ----------------------------------------
@@ -89,6 +104,10 @@ void enterProgmode(){
   int result, index_int, i;
   char commandBuffer[MAX_MESSAGE];
   char *command, *pw, *index;
+  SHA256 sha256;
+  Hash *hash = &sha256;
+  uint8_t hashChars[PW_SIZE];
+
 
   // Wait for serial connection to be established
   // timeout !!!
@@ -100,6 +119,15 @@ void enterProgmode(){
   }              
   digitalWrite(ProgLED,HIGH);
   Serial.println("Welcome to the fingerfood amin interface.");
+  while(memcmp(hashChars, commandBuffer, PW_SIZE) != 0){
+    Serial.print("Password: ");
+    ReadCommand(commandBuffer);
+    hash->reset();
+    hash->update(commandBuffer, strlen(commandBuffer));
+    hash->finalize(hashChars, sizeof(hashChars));
+    ReadPWFromEEPROM2(MAX_PASSWORDS+1, commandBuffer);
+  }
+  Serial.println("OK");
   while(1){
     commandBuffer[0]=0;
 
@@ -109,10 +137,12 @@ void enterProgmode(){
     //Serial.println(commandBuffer);
 
     command = strtok(commandBuffer, " ");
+//----------------------------------------------- exit exit admin interface
     if (strcmp(command, "exit") ==0){
       Serial.println("Exit admin interface. Bye");
       digitalWrite(ProgLED, LOW);
       return;
+//----------------------------------------------- count show number if fingerprints in sensor
     } else if (strcmp(command, "count") ==0){
       result = finger.getTemplateCount();
       if (result == FINGERPRINT_OK) {
@@ -121,12 +151,15 @@ void enterProgmode(){
         Serial.print("error ");
         Serial.println(result);
       }
+//----------------------------------------------- rpw read all passwords password
     } else if (strcmp(command, "rpw") == 0) {
-      for(i=0; i<MAX_PASSWORDS+1; i++){
+      for(i=0; i<MAX_PASSWORDS+2; i++){
         Serial.print(i+1);
         Serial.print(" ");
-        Serial.println(ReadPWFromEEPROM(i));
+        ReadPWFromEEPROM2(i, commandBuffer);
+        Serial.println(commandBuffer);
       }
+//----------------------------------------------- wpw add password
     } else if (strcmp(command, "wpw") == 0 ){
       pw = strtok(NULL, " ");
       if((pw == NULL) || strlen(pw) > 30) {
@@ -145,8 +178,8 @@ void enterProgmode(){
       }
       WritePWToEEPROM(index_int-1, pw);
       Serial.println("Done");
-
-    } else if (strcmp(command, "wsp") == 0 ){
+//----------------------------------------------- spw set sensor password
+    } else if (strcmp(command, "spw") == 0 ){
       pw = strtok(NULL, " ");
       if((pw == NULL) || strlen(pw) > 10){
         PrintHelp();
@@ -154,6 +187,7 @@ void enterProgmode(){
       }
       WritePWToEEPROM(MAX_PASSWORDS, pw);
       Serial.println("Done");
+//----------------------------------------------- rfp register fingerprint
     } else if (strcmp(command, "rfp") == 0 ){
       index = strtok(NULL, " ");
       if(index == NULL){
@@ -168,6 +202,7 @@ void enterProgmode(){
       while (!getFingerprintEnroll(index_int)){
         delay(100);
       }
+//----------------------------------------------- dfp delete fingerprint
     } else if (strcmp(command, "dfp") == 0 ){
       index = strtok(NULL, " ");
       if(index == NULL){
@@ -180,10 +215,29 @@ void enterProgmode(){
         continue;
       }
       deleteFingerprint(index_int);
+//----------------------------------------------- dpw delete all passwords
     } else if ( strcmp(command, "dpw") ==0) {
       for(i=0; i<MAX_PASSWORDS; i++){
           WritePWToEEPROM(i, "");
       }
+//----------------------------------------------- apw set admin password
+    } else if ( strcmp(command, "apw") ==0) {
+      
+      pw = strtok(NULL, " ");
+      if((pw == NULL) || strlen(pw) > PW_SIZE){
+        PrintHelp();
+        continue;
+      }
+      hash->reset();
+      hash->update(pw, strlen(pw));
+      hash->finalize(hashChars, sizeof(hashChars));
+//      for(i=0; i<PW_SIZE; i++){
+//        Serial.print(value[i], HEX);
+//        Serial.print(";");
+//      }
+//      Serial.println();
+      WritePWToEEPROM(MAX_PASSWORDS+1, hashChars);
+//----------------------------------------------- info get sensor info
     } else if ( strcmp(command, "info") ==0) {
       uint8_t x = finger.getParameters();
       Serial.println(finger.status_reg);
@@ -202,14 +256,13 @@ void enterProgmode(){
 }
 
 //-------------------------------------- Setup ------------------------------------------
-void setup(void)
-{
+void setup(void){
+
   Serial.begin(115200);               // Kommunikation mit PC Statusmeldungen / Debug Ausgaben
   pinMode(TouchSensor, INPUT); 
   pinMode(ProgLED, OUTPUT);
   pinMode(ProgButton, INPUT_PULLUP);
   finger.begin(57600);                // Kommunikation mit Singerabdrucksensor (57600baud ist standart)
-
   String SensorPassword = ReadPWFromEEPROM(MAX_PASSWORDS);
   finger = Adafruit_Fingerprint(&Serial1,hexToDec(SensorPassword));
   if (finger.verifyPassword()) {
