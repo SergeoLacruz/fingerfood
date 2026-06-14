@@ -1,68 +1,104 @@
 // Fingerabdruck Passwort Eingabe über USB HID Keyboard Emulator
 // fingerprint usb hid keyboard
-// USB Macro Keypad 
+// USB Macro Keypad
 // shortcuts key fingerprint
 // https://esp8266-server.de/fingerprint.html
 // Arduino Leonardo Micro + FPC1021A fingerprint ID809
-// Die Makros und Texte zum Fingerabdrucken befinden sich im "Makros.h"
-// Bitte vorher das Sketsh "Fingerprint_Einlesen.ino" laden und die Finger im Sensor registrieren.
 
 #include <stdint.h>
 #include <Adafruit_Fingerprint.h>
 #include "KeyboardDE.h"           // Speziel für Deutsche Tastaturbelegung
 #include <EEPROM.h>
+#include <Crypto.h>
+#include <AES.h>
+#include <string.h>
+#include "key.h"
+//#include <Hash.h>
+//#include <SHA256.h>
 
 #define TouchSensor 2             // Pin für Fingererkennung
 #define ProgLED     3             // Programming Mode Indicator LED
 #define ProgButton  4             // Button to enter prog mode during power on
-#define active_low  1             // 0- FPC1021A, 1- R503 
+#define active_low  1             // 0- FPC1021A, 1- R503
 #define PW_SIZE     32
 #define MAX_MESSAGE 40            // max length of command line
 #define MAX_PASSWORDS 10          // max number of of passwords the system can hold
+#define BLOCKSIZE  16             // AES Blocksize, always 16
 
 Adafruit_Fingerprint finger   = Adafruit_Fingerprint(&Serial1,0x00000000);
 
-#include <Hash.h>
-#include <SHA256.h>
+AES128 aes128;
+
 
 //------------------------------------- ReadPWFromEEPROM ----------------------------------
-// Need to check for max index
+/*
+void ReadPWFromEEPROM(uint8_t index, char *buffer){
+  uint8_t i = 0;
 
-String ReadPWFromEEPROM(uint8_t index){
-  uint8_t i;
-  char data[PW_SIZE + 2];
-
-  for (i=0; i<PW_SIZE; i++){
-    data[i] = EEPROM.read((PW_SIZE*index) + i);
-  }
-  data[i] = '\0';
-  return String(data);
-}
-//------------------------------------- ReadPWFromEEPROM ----------------------------------
-// Need to check for max index
-
-void ReadPWFromEEPROM2(uint8_t index, char *buffer){
-  uint8_t i;
-
-  for (i=0; i<PW_SIZE; i++){
+  buffer[0]=' ';
+  while (1){
     buffer[i] = EEPROM.read((PW_SIZE*index) + i);
+    if ((buffer[i] == 0) || i > (PW_SIZE)) {
+      break;
+    }
+    i++;
   }
   buffer[i] = '\0';
 }
+*/
+
+void ReadPWFromEEPROMCrypt(uint8_t index,  char *buffer){
+  uint8_t i, block = 0;
+  uint8_t cryptPW[BLOCKSIZE];
+  aes128.setKey(key,16);
+
+  for (block=0; block < 2; block++){
+    EEPROM.get((PW_SIZE * index) + (BLOCKSIZE * block), cryptPW);
+    aes128.decryptBlock(buffer + (block * BLOCKSIZE), cryptPW);
+  }
+  buffer[(i-1) + (BLOCKSIZE * block)] = 0;
+}
 //------------------------------------- WritePWToEEPROM ----------------------------------
-// Need to check for max index
-void WritePWToEEPROM(uint8_t index, String PW){
-  uint8_t i;
-  
-  for (i=0; i<PW_SIZE; i++){
+/*
+void WritePWToEEPROM(uint8_t index, char *PW){
+  uint8_t i = 0;
+
+  while ((PW[i] != 0) && (i < PW_SIZE)){
     EEPROM.write((PW_SIZE*index) + i, PW[i]);
+    i++;
+  }
+  EEPROM.write((PW_SIZE*index) + i, '\0');
+}
+*/
+//------------------------------------- WritePWToEEPROMCrypt ----------------------------------
+void WritePWToEEPROMCrypt(uint8_t index, char *PW){
+  uint8_t i, block = 0;
+  uint8_t cryptPW[BLOCKSIZE];
+  char clearPW[BLOCKSIZE];
+  bool stringEnd = false;
+
+  aes128.setKey(key,16);
+  for (block=0; block < 2; block++){
+    for (i=0; i<BLOCKSIZE; i++){
+      if (PW[i + (BLOCKSIZE * block)] == 0){
+        stringEnd = true;
+      }
+      if (stringEnd) {
+        clearPW[i]=0;
+      } else {
+        clearPW[i] = PW[i + (BLOCKSIZE * block)];
+      }
+    }
+    aes128.encryptBlock(cryptPW, clearPW);
+    EEPROM.put((PW_SIZE*index) + (BLOCKSIZE * block), cryptPW);
   }
 }
+
 //------------------------------------ ReadCommand ---------------------------------------
 void ReadCommand(char *buffer){
   uint8_t index = 0;
   char inch;
-  
+
   while (1) {
     if (Serial.available() >0){
       inch = Serial.read();
@@ -80,33 +116,33 @@ void ReadCommand(char *buffer){
           buffer[index++] = inch;
           buffer[index] = 0;
       }
-    } 
+    }
   }
 }
 
 //-------------------------------------- PrintHelp ---------------------------------------------
 void PrintHelp(){
-  Serial.println("Usage:");
-  Serial.println("exit      Exit admin interface");
-  Serial.println("rfp id    Register fingerprint to id");
-  Serial.println("dpw       Delete all passwords");
-  Serial.println("rpw       Show all passwords");
-  Serial.println("wpw password index      Enter password at index");
-  Serial.println("    index:      1-9");
-  Serial.println("    use §w0xb0; for CR at the end ow password");
-  Serial.println("spw password  Set sensor password (0x00000000");
-  Serial.println("apw password  Set admin password");
+  Serial.println(F("Usage:"));
+  Serial.println(F("exit        Exit admin interface"));
+  Serial.println(F("info        Get sensor info"));
+  Serial.println(F("rfp id      Register fingerprint to id"));
+  Serial.println(F("dfp id      Delete fingerprint at id"));
+  Serial.println(F("dpw id|all  Delete password"));
+  Serial.println(F("rpw         Show all passwords"));
+  Serial.println(F("wpw pw id   Enter password at index [1-10]"));
+  Serial.println(F("            use §w0xb0; for CR at the end"));
+  Serial.println(F("spw pp      Set sensor password (0x00000000"));
 }
 
 //-------------------------------------- enterProgmode ----------------------------------------
 // Here we programm fingerprints and passwords
 void enterProgmode(){
-  int result, index_int, i;
+  int result, index_int, i, j;
   char commandBuffer[MAX_MESSAGE];
   char *command, *pw, *index;
-  SHA256 sha256;
-  Hash *hash = &sha256;
-  uint8_t hashChars[PW_SIZE];
+  //SHA256 sha256;
+  //Hash *hash = &sha256;
+  //uint8_t hashChars[PW_SIZE];
 
 
   // Wait for serial connection to be established
@@ -116,9 +152,11 @@ void enterProgmode(){
     delay(500);
     digitalWrite(ProgLED,LOW);
     delay(500);
-  }              
+  }
   digitalWrite(ProgLED,HIGH);
-  Serial.println("Welcome to the fingerfood amin interface.");
+  Serial.println(F("Welcome to the fingerfood admin interface."));
+
+/*
   while(memcmp(hashChars, commandBuffer, PW_SIZE) != 0){
     Serial.print("Password: ");
     ReadCommand(commandBuffer);
@@ -128,41 +166,56 @@ void enterProgmode(){
     ReadPWFromEEPROM2(MAX_PASSWORDS+1, commandBuffer);
   }
   Serial.println("OK");
+*/
+
   while(1){
     commandBuffer[0]=0;
-
     Serial.print("> ");
     ReadCommand(commandBuffer);
     //Serial.print("you entered ");
     //Serial.println(commandBuffer);
-
     command = strtok(commandBuffer, " ");
 //----------------------------------------------- exit exit admin interface
     if (strcmp(command, "exit") ==0){
-      Serial.println("Exit admin interface. Bye");
+      Serial.println(F("Exit admin interface. Bye"));
       digitalWrite(ProgLED, LOW);
       return;
-//----------------------------------------------- count show number if fingerprints in sensor
-    } else if (strcmp(command, "count") ==0){
-      result = finger.getTemplateCount();
-      if (result == FINGERPRINT_OK) {
-        Serial.println(finger.templateCount);
-      } else {
-        Serial.print("error ");
-        Serial.println(result);
-      }
 //----------------------------------------------- rpw read all passwords password
     } else if (strcmp(command, "rpw") == 0) {
-      for(i=0; i<MAX_PASSWORDS+2; i++){
+      Serial.println(F("I F     PW"));
+      Serial.println(F("-----------------"));
+      for(i=0; i<MAX_PASSWORDS+1; i++){
         Serial.print(i+1);
         Serial.print(" ");
-        ReadPWFromEEPROM2(i, commandBuffer);
-        Serial.println(commandBuffer);
+        result = isIndexOccupied(i);
+        if (result == 1){
+          Serial.print(F("True "));
+        } else {
+          Serial.print(F("False"));
+        }
+        Serial.print(" ");
+        ReadPWFromEEPROMCrypt(i , commandBuffer);
+        Serial.print(commandBuffer);
+
+        /*
+        Serial.print("    ");
+        j=0;
+        while (1){
+          if ((commandBuffer[j] == 0) || j > (PW_SIZE)) {
+            Serial.print(commandBuffer[j], HEX);
+            break;
+          }
+          Serial.print(commandBuffer[j], HEX);
+          Serial.print(" ");
+          j++;
+        }
+        */
+        Serial.println();
       }
 //----------------------------------------------- wpw add password
     } else if (strcmp(command, "wpw") == 0 ){
       pw = strtok(NULL, " ");
-      if((pw == NULL) || strlen(pw) > 30) {
+      if((pw == NULL) || strlen(pw) > PW_SIZE - 1) {
         PrintHelp();
         continue;
       }
@@ -172,12 +225,12 @@ void enterProgmode(){
         continue;
       }
       index_int = atoi(index);
-      if((index_int == 0) || (index_int > MAX_PASSWORDS - 1)){
+      if((index_int < 1) || (index_int > MAX_PASSWORDS)){
         PrintHelp();
         continue;
       }
-      WritePWToEEPROM(index_int-1, pw);
-      Serial.println("Done");
+      WritePWToEEPROMCrypt(index_int-1, pw);
+
 //----------------------------------------------- spw set sensor password
     } else if (strcmp(command, "spw") == 0 ){
       pw = strtok(NULL, " ");
@@ -185,7 +238,7 @@ void enterProgmode(){
         PrintHelp();
         continue;
       }
-      WritePWToEEPROM(MAX_PASSWORDS, pw);
+      WritePWToEEPROMCrypt(MAX_PASSWORDS, pw);
       Serial.println("Done");
 //----------------------------------------------- rfp register fingerprint
     } else if (strcmp(command, "rfp") == 0 ){
@@ -195,11 +248,11 @@ void enterProgmode(){
         continue;
       }
       index_int = atoi(index);
-      if((index_int == 0) || (index_int > MAX_PASSWORDS - 1)){
+      if((index_int < 0) || (index_int > MAX_PASSWORDS )){
         PrintHelp();
         continue;
       }
-      while (!getFingerprintEnroll(index_int)){
+      while (!getFingerprintEnroll(index_int-1)){
         delay(100);
       }
 //----------------------------------------------- dfp delete fingerprint
@@ -210,19 +263,37 @@ void enterProgmode(){
         continue;
       }
       index_int = atoi(index);
-      if((index_int == 0) || (index_int > MAX_PASSWORDS - 1)){
+       if((index_int < 0) || (index_int > MAX_PASSWORDS)){
         PrintHelp();
         continue;
       }
-      deleteFingerprint(index_int);
-//----------------------------------------------- dpw delete all passwords
+      deleteFingerprint(index_int - 1);
+//----------------------------------------------- dpw delete password
     } else if ( strcmp(command, "dpw") ==0) {
-      for(i=0; i<MAX_PASSWORDS; i++){
-          WritePWToEEPROM(i, "");
+      index = strtok(NULL, " ");
+      if(index == NULL){
+        PrintHelp();
+        continue;
       }
+      if(index == "all"){
+        for(i=0; i<MAX_PASSWORDS; i++){
+          WritePWToEEPROMCrypt(i, 0);
+        }
+        continue;
+      }
+      index_int = atoi(index);
+       if((index_int < 0) || (index_int > MAX_PASSWORDS)){
+        PrintHelp();
+        continue;
+      }
+      WritePWToEEPROMCrypt(index_int-1, 0);
+
 //----------------------------------------------- apw set admin password
+/*
     } else if ( strcmp(command, "apw") ==0) {
-      
+
+        Serial.print("--- apw --");
+
       pw = strtok(NULL, " ");
       if((pw == NULL) || strlen(pw) > PW_SIZE){
         PrintHelp();
@@ -234,9 +305,16 @@ void enterProgmode(){
 //      for(i=0; i<PW_SIZE; i++){
 //        Serial.print(value[i], HEX);
 //        Serial.print(";");
-//      }
+//      }result = finger.getTemplateCount();
+      if (result == FINGERPRINT_OK) {
+        Serial.println(finger.templateCount);
+      } else {
+        Serial.print("error ");
+        Serial.println(result);
+      }
 //      Serial.println();
       WritePWToEEPROM(MAX_PASSWORDS+1, hashChars);
+  */
 //----------------------------------------------- info get sensor info
     } else if ( strcmp(command, "info") ==0) {
       uint8_t x = finger.getParameters();
@@ -247,46 +325,56 @@ void enterProgmode(){
       Serial.println(finger.device_addr);
       Serial.println(finger.baud_rate);
       Serial.println(EEPROM.length());
-    } else if (strcmp(command, "help") == 0 ) {
-      PrintHelp();
+      result = finger.getTemplateCount();
+      if (result == FINGERPRINT_OK) {
+        Serial.println(finger.templateCount);
+      } else {
+        Serial.print(F("error "));
+        Serial.println(result);
+      }
     } else {
       PrintHelp();
     }
-  }                                   
+  }
 }
 
 //-------------------------------------- Setup ------------------------------------------
 void setup(void){
+  char sensorPW[PW_SIZE];
 
   Serial.begin(115200);               // Kommunikation mit PC Statusmeldungen / Debug Ausgaben
-  pinMode(TouchSensor, INPUT); 
+  pinMode(TouchSensor, INPUT);
   pinMode(ProgLED, OUTPUT);
   pinMode(ProgButton, INPUT_PULLUP);
   finger.begin(57600);                // Kommunikation mit Singerabdrucksensor (57600baud ist standart)
-  String SensorPassword = ReadPWFromEEPROM(MAX_PASSWORDS);
-  finger = Adafruit_Fingerprint(&Serial1,hexToDec(SensorPassword));
+  ReadPWFromEEPROMCrypt(MAX_PASSWORDS, sensorPW);
+
+  finger = Adafruit_Fingerprint(&Serial1,hexToDec(sensorPW));
   if (finger.verifyPassword()) {
     if (Serial) Serial.println("Starting sensor");
     Keyboard.begin();            // Starte USB HID Tastatur Emulation
   } else {                       // Fingerabdrucksensor antwortet nicht
     if (Serial) Serial.println("Sensor does not answer");
     enterProgmode();                  // Start programming when button is pressed during PON
-  } 
+  }
   if (!digitalRead(ProgButton)) {
     enterProgmode();                  // Start programming when button is pressed during PON
   }
 }
 
 //---------------------------------------- Mainloop ------------------------------------------
-void loop(void) { 
-    int FingerID = getFingerprintIDez();             // Erkennung starten
-    
-    if ( FingerID > 0 ) {
-      Serial.print("Read fingerID: ");
-      Serial.println(FingerID);
-      KeyOutput(ReadPWFromEEPROM(FingerID-1));                  // Wenn erkannt, Keybord ausgabe des Strings aus dem Array auf der ID - Position
+void loop(void) {
+    int FingerID;
+    char pw[PW_SIZE];
+
+    FingerID = getFingerprintIDez();             // Erkennung starten
+    if ( FingerID >= 0 ) {
+      Serial.print(F("Read fingerID: "));
+      Serial.println(FingerID + 1);
+      ReadPWFromEEPROMCrypt(FingerID, pw);
+      KeyOutput(pw);                  // Wenn erkannt, Keybord ausgabe des Strings aus dem Array auf der ID - Position
       while (!(active_low ^ digitalRead(TouchSensor))); // hier Bleiben bis neue Berührung
-    }   
+    }
 }
 
 //-------------------------------- getFingerprintIDez --------------------------------------------
@@ -304,7 +392,7 @@ int getFingerprintIDez() {
     finger.LEDcontrol(FINGERPRINT_LED_GRADUAL_OFF, 500, FINGERPRINT_LED_RED);
     return -1;
   }
-  
+
   finger.LEDcontrol(FINGERPRINT_LED_OFF, 0, FINGERPRINT_LED_PURPLE);  // Fingerabdruck im Datenbank gefunden
   finger.LEDcontrol(FINGERPRINT_LED_GRADUAL_OFF, 200, FINGERPRINT_LED_BLUE);
   return finger.fingerID;
@@ -312,7 +400,6 @@ int getFingerprintIDez() {
 
 // ---------------------------------------- HEX String in Integer umwandeln  ---------------------------------------
 unsigned int hexToDec(String hexString) {
-
   unsigned int decValue = 0;
   int nextInt;
 
@@ -330,9 +417,9 @@ unsigned int hexToDec(String hexString) {
 
 //------------------- Ausgabe des Textes über HID-Keybord und Ausführung der Befehle ---------------------
 void KeyOutput(const String str) {
-  int pos = str.indexOf('§');     
+  int pos = str.indexOf('§');
   while (pos >= 0) {
-    if (pos > 0) 
+    if (pos > 0)
       Keyboard.print(str.substring(0, pos - 1));
     str.remove(0, pos + 1);
     char kode = str.charAt(0);
@@ -370,74 +457,74 @@ void KeyOutput(const String str) {
 uint8_t getFingerprintEnroll(uint8_t id) {
   int p = -1;
 
-  Serial.println("Bitte den Finger auf das Sensor auflegen");
+  Serial.println(F("Please put finger on sensor"));
   while (p != FINGERPRINT_OK) {
     p = finger.getImage();
     switch (p) {
-           case FINGERPRINT_OK:
-           Serial.println("Abbild ehalten");
-           break;
-           case FINGERPRINT_NOFINGER:
-           break;
-           case FINGERPRINT_PACKETRECIEVEERR:
-           Serial.println("Communication error");
-            break;
-            case FINGERPRINT_IMAGEFAIL:
-            Serial.println("Imaging error");
-            break;
-            default:
-            Serial.println("Unknown error");
-            break;
+      case FINGERPRINT_OK:
+        Serial.println(F("Finger scanned"));
+      break;
+      case FINGERPRINT_NOFINGER:
+        //Serial.println("No finger");
+      break;
+      case FINGERPRINT_PACKETRECIEVEERR:
+        Serial.println(F("Communication error"));
+      break;
+      case FINGERPRINT_IMAGEFAIL:
+        Serial.println(F("Imaging error"));
+      break;
+      default:
+        Serial.println(F("Unknown error"));
+      break;
     }       // Ende switch
   }         // Ende Schleife bis Finger eingelesen wird
 
   p = finger.image2Tz(1);
   switch (p) {
     case FINGERPRINT_OK:
-      Serial.println("Abbildung umgewandelt");
+      Serial.println(F("Image converted"));
       break;
     case FINGERPRINT_IMAGEMESS:
-      Serial.println("Abbildung undeutlich");
+      Serial.println(F("Image too messy"));
       return p;
     case FINGERPRINT_PACKETRECIEVEERR:
-      Serial.println("Communication error");
+      Serial.println(F("Communication error"));
       return p;
     case FINGERPRINT_FEATUREFAIL:
-      Serial.println("Could not find fingerprint features");
+      Serial.println(F("Could not find fingerprint features"));
       return p;
     case FINGERPRINT_INVALIDIMAGE:
-      Serial.println("Could not find fingerprint features");
+      Serial.println(F("Could not find fingerprint features"));
       return p;
     default:
-      Serial.println("Unknown error");
+      Serial.println(F("Unknown error"));
       return p;
   }
-  Serial.println("Finger vom Sensor entfernen");
+  Serial.println(F("Plese release finger"));
   p = 0;
   while (p != FINGERPRINT_NOFINGER) {
     p = finger.getImage();
   }
   delay(1000);
-  Serial.print("ID "); Serial.println(id);
   p = -1;
-  Serial.println("Bitte den gleichen Finger auflegen");
+  Serial.println(F("Please put the same finger on sensor"));
   while (p != FINGERPRINT_OK) {
     p = finger.getImage();
     switch (p) {
     case FINGERPRINT_OK:
-      Serial.println("Abbildung erhalten");
+      Serial.println(F("Finger scanned"));
       break;
     case FINGERPRINT_NOFINGER:
- //     Serial.print(".");
+      //Serial.print("No finger");
       break;
     case FINGERPRINT_PACKETRECIEVEERR:
-      Serial.println("Communication error");
+      Serial.println(F("Communication error"));
       break;
     case FINGERPRINT_IMAGEFAIL:
-      Serial.println("Imaging error");
+      Serial.println(F("Imaging error"));
       break;
     default:
-      Serial.println("Unknown error");
+      Serial.println(F("Unknown error"));
       break;
     }
   }
@@ -446,19 +533,19 @@ uint8_t getFingerprintEnroll(uint8_t id) {
   p = finger.image2Tz(2);
   switch (p) {
     case FINGERPRINT_OK:
-      Serial.println("Abbildung umgewandelt");
+      Serial.println(F("Image converted"));
       break;
     case FINGERPRINT_IMAGEMESS:
-      Serial.println("Image too messy");
+      Serial.println(F("Image too messy"));
       return p;
     case FINGERPRINT_PACKETRECIEVEERR:
-      Serial.println("Communication error");
+      Serial.println(F("Communication error"));
       return p;
     case FINGERPRINT_FEATUREFAIL:
-      Serial.println("Could not find fingerprint features");
+      Serial.println(F("Could not find fingerprint features"));
       return p;
     case FINGERPRINT_INVALIDIMAGE:
-      Serial.println("Could not find fingerprint features");
+      Serial.println(F("Image fail"));
       return p;
     default:
       Serial.println("Unknown error");
@@ -466,38 +553,36 @@ uint8_t getFingerprintEnroll(uint8_t id) {
   }
 
   // OK converted!
-  Serial.print("Erzeuge Modell für #");  Serial.println(id);
+  Serial.print("Create model for #");  Serial.println(id+1);
 
   p = finger.createModel();
   if (p == FINGERPRINT_OK) {
-    Serial.println("Fingerabdruck Model erstellt!");
+    Serial.println("Model created");
   } else if (p == FINGERPRINT_PACKETRECIEVEERR) {
-    Serial.println("Communication error");
+    Serial.println(F("Communication error"));
     return p;
   } else if (p == FINGERPRINT_ENROLLMISMATCH) {
-    Serial.println("Fingerabdrücke stimmten nicht überein");
+    Serial.println(F("Scanns do not fit"));
     return p;
   } else {
-    Serial.println("Unknown error");
+    Serial.println(F("Unknown error"));
     return p;
   }
 
-  Serial.print("ID: ");
-  Serial.println(id);
   p = finger.storeModel(id);
   if (p == FINGERPRINT_OK) {
-    Serial.println("Gespeichert!");
+    Serial.println(F("Model saved"));
   } else if (p == FINGERPRINT_PACKETRECIEVEERR) {
-    Serial.println("Communication error");
+    Serial.println(F("Communication error"));
     return p;
   } else if (p == FINGERPRINT_BADLOCATION) {
-    Serial.println("Could not store in that location");
+    Serial.println(F("Could not store in that location"));
     return p;
   } else if (p == FINGERPRINT_FLASHERR) {
-    Serial.println("Error writing to flash");
+    Serial.println(F("Error writing to flash"));
     return p;
   } else {
-    Serial.println("Unknown error");
+    Serial.println(F("Unknown error"));
     return p;
   }
   return true;
@@ -511,17 +596,34 @@ uint8_t deleteFingerprint(uint8_t id) {
   if (p == FINGERPRINT_OK) {
     Serial.println("Gelöscht!");
   } else if (p == FINGERPRINT_PACKETRECIEVEERR) {
-    Serial.println("Communication error");
+    Serial.println(F("Communication error"));
     return p;
   } else if (p == FINGERPRINT_BADLOCATION) {
-    Serial.println("Falsche ID");
+    Serial.println(F("Wrong ID"));
     return p;
   } else if (p == FINGERPRINT_FLASHERR) {
-    Serial.println("Error writing to flash");
+    Serial.println(F("Error writing to flash"));
     return p;
   } else {
-    Serial.print("Unknown error: 0x"); Serial.println(p, HEX);
+    Serial.print(F("Unknown error: 0x"));
+    Serial.println(p, HEX);
     return p;
   }
 }
 
+//----------------------------------- downloadFingerprintTem,plate
+uint8_t isIndexOccupied(uint16_t id) {
+  uint8_t p = finger.loadModel(id);
+  switch (p) {
+  case FINGERPRINT_OK:
+    return 1;
+    break;
+  case FINGERPRINT_PACKETRECIEVEERR:
+    Serial.println(F("Communication error"));
+    return p;
+    break;
+  default:
+    return 0;
+  }
+  return p;
+}
