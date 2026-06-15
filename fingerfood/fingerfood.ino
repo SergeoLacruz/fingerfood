@@ -13,8 +13,8 @@
 #include <AES.h>
 #include <string.h>
 #include "key.h"
-//#include <Hash.h>
-//#include <SHA256.h>
+#include <Hash.h>
+#include <SHA256.h>
 
 #define TouchSensor 2             // Pin für Fingererkennung
 #define ProgLED     3             // Programming Mode Indicator LED
@@ -131,7 +131,8 @@ void PrintHelp(){
   Serial.println(F("rpw         Show all passwords"));
   Serial.println(F("wpw pw id   Enter password at index [1-10]"));
   Serial.println(F("            use §w0xb0; for CR at the end"));
-  Serial.println(F("spw pp      Set sensor password (0x00000000"));
+  Serial.println(F("spw pw      Set sensor password (0x00000000"));
+  Serial.println(F("apw pw      Set admin password for CLI"));
 }
 
 //-------------------------------------- enterProgmode ----------------------------------------
@@ -140,9 +141,9 @@ void enterProgmode(){
   int result, index_int, i, j;
   char commandBuffer[MAX_MESSAGE];
   char *command, *pw, *index;
-  //SHA256 sha256;
-  //Hash *hash = &sha256;
-  //uint8_t hashChars[PW_SIZE];
+  SHA256 sha256;
+  Hash *hash = &sha256;
+  uint8_t hashChars[PW_SIZE];
 
 
   // Wait for serial connection to be established
@@ -156,17 +157,15 @@ void enterProgmode(){
   digitalWrite(ProgLED,HIGH);
   Serial.println(F("Welcome to the fingerfood admin interface."));
 
-/*
-  while(memcmp(hashChars, commandBuffer, PW_SIZE) != 0){
+
+  while(memcmp(hashChars, commandBuffer, PW_SIZE-1) != 0){
     Serial.print("Password: ");
     ReadCommand(commandBuffer);
     hash->reset();
     hash->update(commandBuffer, strlen(commandBuffer));
     hash->finalize(hashChars, sizeof(hashChars));
-    ReadPWFromEEPROM2(MAX_PASSWORDS+1, commandBuffer);
+    ReadPWFromEEPROMCrypt(MAX_PASSWORDS+1, commandBuffer);
   }
-  Serial.println("OK");
-*/
 
   while(1){
     commandBuffer[0]=0;
@@ -184,7 +183,7 @@ void enterProgmode(){
     } else if (strcmp(command, "rpw") == 0) {
       Serial.println(F("I F     PW"));
       Serial.println(F("-----------------"));
-      for(i=0; i<MAX_PASSWORDS+1; i++){
+      for(i=0; i<MAX_PASSWORDS+2; i++){
         Serial.print(i+1);
         Serial.print(" ");
         result = isIndexOccupied(i);
@@ -210,6 +209,7 @@ void enterProgmode(){
           j++;
         }
         */
+        
         Serial.println();
       }
 //----------------------------------------------- wpw add password
@@ -289,11 +289,8 @@ void enterProgmode(){
       WritePWToEEPROMCrypt(index_int-1, 0);
 
 //----------------------------------------------- apw set admin password
-/*
+
     } else if ( strcmp(command, "apw") ==0) {
-
-        Serial.print("--- apw --");
-
       pw = strtok(NULL, " ");
       if((pw == NULL) || strlen(pw) > PW_SIZE){
         PrintHelp();
@@ -302,19 +299,8 @@ void enterProgmode(){
       hash->reset();
       hash->update(pw, strlen(pw));
       hash->finalize(hashChars, sizeof(hashChars));
-//      for(i=0; i<PW_SIZE; i++){
-//        Serial.print(value[i], HEX);
-//        Serial.print(";");
-//      }result = finger.getTemplateCount();
-      if (result == FINGERPRINT_OK) {
-        Serial.println(finger.templateCount);
-      } else {
-        Serial.print("error ");
-        Serial.println(result);
-      }
-//      Serial.println();
-      WritePWToEEPROM(MAX_PASSWORDS+1, hashChars);
-  */
+      WritePWToEEPROMCrypt(MAX_PASSWORDS+1, hashChars);
+  
 //----------------------------------------------- info get sensor info
     } else if ( strcmp(command, "info") ==0) {
       uint8_t x = finger.getParameters();
